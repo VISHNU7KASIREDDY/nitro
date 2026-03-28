@@ -3,7 +3,7 @@ import { defu } from "defu";
 import { writeFile } from "../_utils/fs.ts";
 import type { Nitro, NitroRouteRules } from "nitro/types";
 import { dirname, relative, resolve } from "pathe";
-import { createRouter, addRoute, findRoute } from "rou3";
+import { Router } from "../../routing.ts";
 import { joinURL, withLeadingSlash, withoutLeadingSlash } from "ufo";
 import type {
   PrerenderFunctionConfig,
@@ -35,29 +35,6 @@ const FALLBACK_ROUTE = "/__server";
 const ISR_SUFFIX = "-isr"; // Avoid using . as it can conflict with routing
 
 const SAFE_FS_CHAR_RE = /[^a-zA-Z0-9_.[\]/]/g;
-
-/**
- * Encodes a function path into a consumer name for queue/v2beta triggers.
- * Mirrors the encoding from @vercel/build-utils sanitizeConsumerName().
- * @see https://github.com/vercel/vercel/blob/main/packages/build-utils/src/lambda.ts
- */
-function sanitizeConsumerName(functionPath: string): string {
-  let result = "";
-  for (const char of functionPath) {
-    if (char === "_") {
-      result += "__";
-    } else if (char === "/") {
-      result += "_S";
-    } else if (char === ".") {
-      result += "_D";
-    } else if (/[A-Za-z0-9-]/.test(char)) {
-      result += char;
-    } else {
-      result += "_" + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0");
-    }
-  }
-  return result;
-}
 
 function getSystemNodeVersion() {
   const systemNodeVersion = Number.parseInt(process.versions.node.split(".")[0]);
@@ -94,18 +71,22 @@ export async function generateFunctionFiles(nitro: Nitro) {
   const functionConfigPath = resolve(nitro.options.output.serverDir, ".vc-config.json");
   await writeFile(functionConfigPath, JSON.stringify(baseFunctionConfig, null, 2));
 
-  // Build rou3 router for routeFunctionConfig matching
   const routeFunctionConfig = nitro.options.vercel?.routeFunctionConfig;
   const hasRouteFunctionConfig = routeFunctionConfig && Object.keys(routeFunctionConfig).length > 0;
-  let routeFuncRouter: ReturnType<typeof createRouter<VercelServerlessFunctionConfig>> | undefined;
+  let routeFuncRouter: Router<VercelServerlessFunctionConfig> | undefined;
   if (hasRouteFunctionConfig) {
-    routeFuncRouter = createRouter<VercelServerlessFunctionConfig>();
-    for (const [pattern, overrides] of Object.entries(routeFunctionConfig)) {
-      addRoute(routeFuncRouter, "", pattern, overrides);
-    }
+    routeFuncRouter = new Router<VercelServerlessFunctionConfig>();
+    routeFuncRouter._update(
+      Object.entries(routeFunctionConfig).map(([route, data]) => ({
+        route,
+        method: "",
+        data,
+      }))
+    );
   }
 
   // Write ISR functions
+  const isrFuncDirs = new Set<string>();
   for (const [key, value] of Object.entries(nitro.options.routeRules)) {
     if (!value.isr) {
       continue;
@@ -118,13 +99,16 @@ export async function generateFunctionFiles(nitro: Nitro) {
     );
     await fsp.mkdir(dirname(funcPrefix), { recursive: true });
 
-    const match = routeFuncRouter && findRoute(routeFuncRouter, "", key);
-    if (match) {
+    const matchData = routeFuncRouter?.match("", key);
+    if (matchData) {
+      isrFuncDirs.add(
+        resolve(nitro.options.output.serverDir, "..", normalizeRouteDest(key) + ".func")
+      );
       await createFunctionDirWithCustomConfig(
         funcPrefix + ".func",
         nitro.options.output.serverDir,
         baseFunctionConfig,
-        match.data,
+        matchData,
         normalizeRouteDest(key) + ISR_SUFFIX
       );
     } else {
@@ -151,6 +135,10 @@ export async function generateFunctionFiles(nitro: Nitro) {
         "..",
         normalizeRouteDest(pattern) + ".func"
       );
+      // Skip if ISR already created a custom config function for this route
+      if (isrFuncDirs.has(funcDir)) {
+        continue;
+      }
       await createFunctionDirWithCustomConfig(
         funcDir,
         nitro.options.output.serverDir,
@@ -181,13 +169,13 @@ export async function generateFunctionFiles(nitro: Nitro) {
       continue;
     }
 
-    const match = routeFuncRouter && findRoute(routeFuncRouter, "", route.src);
-    if (match) {
+    const matchData = routeFuncRouter?.match("", route.src);
+    if (matchData) {
       await createFunctionDirWithCustomConfig(
         funcDir,
         nitro.options.output.serverDir,
         baseFunctionConfig,
-        match.data,
+        matchData,
         route.dest
       );
     } else {
@@ -615,6 +603,29 @@ function normalizeRouteDest(route: string) {
       .map((segment) => segment.replace(SAFE_FS_CHAR_RE, "-"))
       .join("/") || "index"
   );
+}
+
+/**
+ * Encodes a function path into a consumer name for queue/v2beta triggers.
+ * Mirrors the encoding from @vercel/build-utils sanitizeConsumerName().
+ * @see https://github.com/vercel/vercel/blob/main/packages/build-utils/src/lambda.ts
+ */
+function sanitizeConsumerName(functionPath: string): string {
+  let result = "";
+  for (const char of functionPath) {
+    if (char === "_") {
+      result += "__";
+    } else if (char === "/") {
+      result += "_S";
+    } else if (char === ".") {
+      result += "_D";
+    } else if (/[A-Za-z0-9-]/.test(char)) {
+      result += char;
+    } else {
+      result += "_" + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0");
+    }
+  }
+  return result;
 }
 
 async function createFunctionDirWithCustomConfig(
