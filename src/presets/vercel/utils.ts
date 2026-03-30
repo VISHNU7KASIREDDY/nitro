@@ -72,9 +72,9 @@ export async function generateFunctionFiles(nitro: Nitro) {
   await writeFile(functionConfigPath, JSON.stringify(baseFunctionConfig, null, 2));
 
   const functionRules = nitro.options.vercel?.functionRules;
-  const hasRouteFunctionConfig = functionRules && Object.keys(functionRules).length > 0;
+  const hasFunctionRules = functionRules && Object.keys(functionRules).length > 0;
   let routeFuncRouter: Router<VercelServerlessFunctionConfig> | undefined;
-  if (hasRouteFunctionConfig) {
+  if (hasFunctionRules) {
     routeFuncRouter = new Router<VercelServerlessFunctionConfig>();
     routeFuncRouter._update(
       Object.entries(functionRules).map(([route, data]) => ({
@@ -128,7 +128,7 @@ export async function generateFunctionFiles(nitro: Nitro) {
 
   // Write functionRules custom function directories
   const createdFuncDirs = new Set<string>();
-  if (hasRouteFunctionConfig) {
+  if (hasFunctionRules) {
     for (const [pattern, overrides] of Object.entries(functionRules!)) {
       const funcDir = resolve(
         nitro.options.output.serverDir,
